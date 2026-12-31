@@ -34,11 +34,14 @@ with st.sidebar:
         conf = st.slider("الحد الأدنى لثقة AI (%)", 70, 95, int(settings["min_confidence"]), 5)
 
         if st.button("💾 حفظ وتطبيق", use_container_width=True):
-            db.table("app_settings").upsert({
-                "id": 1, "is_active": active, "balance": bal, "risk_pct": risk,
-                "max_daily_trades": max_t, "leverage": lev, "min_confidence": conf
-            }).execute()
-            st.success("تم التحديث بنجاح!")
+            try:
+                db.table("app_settings").upsert({
+                    "id": 1, "is_active": active, "balance": bal, "risk_pct": risk,
+                    "max_daily_trades": max_t, "leverage": lev, "min_confidence": conf
+                }).execute()
+                st.success("تم التحديث بنجاح!")
+            except Exception as e:
+                st.error(f"تعذر الحفظ: {e}")
 
 tab1, tab2, tab3 = st.tabs(["📡 الصفقات الحية والسجل", "🧠 مختبر الفحص الذكي (AI Lab)", "📚 ذاكرة التعلم الذاتي"])
 
@@ -51,40 +54,48 @@ with tab1:
         st.info("لا توجد صفقات مفتوحة حالياً.")
 
     if db:
-        all_res = db.table("trades_history").select("*").order("created_at", desc=True).limit(100).execute().data
-        if all_res:
-            df_all = pd.DataFrame(all_res)
-            closed = df_all[df_all["status"] != "OPEN"]
-            if not closed.empty:
-                st.subheader("📈 منحنى الأرباح التراكمي ($)")
-                closed = closed.sort_values("created_at")
-                closed["cumulative_pnl"] = closed["pnl_usd"].cumsum()
-                fig = px.line(closed, x="created_at", y="cumulative_pnl", markers=True)
-                st.plotly_chart(fig, use_container_width=True)
-            st.subheader("السجل الكامل")
-            st.dataframe(df_all[["created_at", "symbol", "direction", "status", "pnl_usd", "confidence", "quant_score", "ai_reasoning"]], use_container_width=True)
+        try:
+            all_res = db.table("trades_history").select("*").order("created_at", desc=True).limit(100).execute().data
+            if all_res:
+                df_all = pd.DataFrame(all_res)
+                closed = df_all[df_all["status"] != "OPEN"]
+                if not closed.empty:
+                    st.subheader("📈 منحنى الأرباح التراكمي ($)")
+                    closed = closed.sort_values("created_at")
+                    closed["cumulative_pnl"] = closed["pnl_usd"].cumsum()
+                    fig = px.line(closed, x="created_at", y="cumulative_pnl", markers=True)
+                    st.plotly_chart(fig, use_container_width=True)
+                st.subheader("السجل الكامل")
+                st.dataframe(df_all[["created_at", "symbol", "direction", "status", "pnl_usd", "confidence", "quant_score", "ai_reasoning"]], use_container_width=True)
+            else:
+                st.caption("سجل الصفقات المغلقة فارغ حالياً — سيظهر هنا بمجرد تنفيذ أول صفقة.")
+        except Exception:
+            st.warning("جاري تحديث اتصال قاعدة البيانات... أعد تحميل الصفحة بعد لحظات.")
 
 with tab2:
-    st.subheader("استشارة مجلس الذكاء الاصطناعي لأي عملة")
+    st.subheader("استشارة مجلس العقول الخمسة لأي عملة")
     sym_input = st.text_input("رمز العملة:", value="SOL/USDT")
     if st.button("🚀 تشغيل التحليل المؤسسي"):
-        with st.spinner("جاري تحليل السيولة، VWAP، FVG، والأخبار..."):
-            q_data, _ = analyze_asset_quant(sym_input.upper(), btc["btc_returns_15m"])
-            news = fetch_crypto_news(sym_input.upper())
-            lessons = get_recent_lessons(5)
-            dec = consult_ai_council(q_data, btc, sentiment, news, lessons)
+        with st.spinner("جاري استشارة العقول الخمسة وتحليل السيولة والأخبار..."):
+            try:
+                q_data, _ = analyze_asset_quant(sym_input.upper(), btc["btc_returns_15m"])
+                news = fetch_crypto_news(sym_input.upper())
+                lessons = get_recent_lessons(5)
+                dec = consult_ai_council(q_data, btc, sentiment, news, lessons)
 
-            m1, m2, m3, m4 = st.columns(4)
-            m1.metric("قرار المجلس", dec.decision)
-            m2.metric("نسبة الثقة", f"{dec.confidence_score}%")
-            m3.metric("التقييم الكمي", f"{q_data['quant_score']}/100")
-            m4.metric("مؤشر ADX", q_data["adx"])
+                m1, m2, m3, m4 = st.columns(4)
+                m1.metric("قرار المجلس", dec.decision)
+                m2.metric("نسبة الثقة", f"{dec.confidence_score}%")
+                m3.metric("التقييم الكمي", f"{q_data['quant_score']}/100")
+                m4.metric("مؤشر ADX", q_data["adx"])
 
-            st.write(f"**📊 موقع السعر من VWAP:** {q_data['vwap_position']} | **فجوات السيولة:** {q_data['smart_money_fvg']}")
-            st.success(f"**🧠 خلاصة المجلس:** {dec.technical_summary}")
-            st.warning(f"**⚠️ تحذير المخاطر:** {dec.risk_warning}")
-            if dec.decision != "WAIT":
-                st.code(f"الدخول: {dec.entry_price} | الوقف: {dec.stop_loss} | هدف 1: {dec.tp1} | هدف 2: {dec.tp2}")
+                st.write(f"**📊 موقع السعر من VWAP:** {q_data['vwap_position']} | **فجوات السيولة:** {q_data['smart_money_fvg']}")
+                st.success(f"**🧠 خلاصة المجلس:** {dec.technical_summary}")
+                st.warning(f"**⚠️ تحذير المخاطر:** {dec.risk_warning}")
+                if dec.decision != "WAIT":
+                    st.code(f"الدخول: {dec.entry_price} | الوقف: {dec.stop_loss} | هدف 1: {dec.tp1} | هدف 2: {dec.tp2}")
+            except Exception as e:
+                st.error(f"خطأ أثناء الفحص: {e}")
 
 with tab3:
     st.subheader("الدروس المستفادة المخزنة في ذاكرة AI")
