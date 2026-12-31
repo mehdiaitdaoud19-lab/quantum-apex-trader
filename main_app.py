@@ -15,14 +15,12 @@ settings = load_settings()
 btc = get_btc_regime()
 sentiment = get_market_sentiment()
 
-# شريط الحالة العلوي
 c1, c2, c3, c4 = st.columns(4)
 c1.metric("👑 البيتكوين (4H)", f"{btc['btc_price']}$", btc["btc_regime_4h"])
 c2.metric("🧭 الخوف والطمع", f"{sentiment['fear_greed_index']} / 100", sentiment["sentiment_label"])
 c3.metric("💰 رأس المال", f"{settings['balance']}$")
 c4.metric("🛡️ مخاطرة الصفقة", f"{round(settings['balance'] * settings['risk_pct'], 2)}$")
 
-# القائمة الجانبية للتحكم
 with st.sidebar:
     st.header("🎛️ إعدادات المحرك والمخاطر")
     if db:
@@ -69,8 +67,8 @@ with tab1:
                 st.dataframe(df_all[["created_at", "symbol", "direction", "status", "pnl_usd", "confidence", "quant_score", "ai_reasoning"]], use_container_width=True)
             else:
                 st.caption("سجل الصفقات المغلقة فارغ حالياً — سيظهر هنا بمجرد تنفيذ أول صفقة.")
-    except Exception as err:
-         st.error(f"السبب الدقيق: {err}")
+        except Exception as err:
+            st.error(f"السبب الدقيق: {err}")
 
 with tab2:
     st.subheader("استشارة مجلس العقول الخمسة لأي عملة")
