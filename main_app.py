@@ -69,8 +69,8 @@ with tab1:
                 st.dataframe(df_all[["created_at", "symbol", "direction", "status", "pnl_usd", "confidence", "quant_score", "ai_reasoning"]], use_container_width=True)
             else:
                 st.caption("سجل الصفقات المغلقة فارغ حالياً — سيظهر هنا بمجرد تنفيذ أول صفقة.")
-        except Exception:
-            st.warning("جاري تحديث اتصال قاعدة البيانات... أعد تحميل الصفحة بعد لحظات.")
+    except Exception as err:
+         st.error(f"السبب الدقيق: {err}")
 
 with tab2:
     st.subheader("استشارة مجلس العقول الخمسة لأي عملة")
