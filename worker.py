@@ -1,6 +1,8 @@
 import os
 import time
 import requests
+from datetime import datetime
+from zoneinfo import ZoneInfo
 from db_manager import load_settings, get_today_trades, get_open_trades, get_recent_lessons, insert_trade, update_trade
 from quant_engine import exchange, get_market_sentiment, get_btc_regime, analyze_asset_quant, monte_carlo_probability
 from ai_council import fetch_crypto_news, consult_ai_council
@@ -9,9 +11,13 @@ TELEGRAM_TOKEN = os.environ.get("TELEGRAM_TOKEN")
 TELEGRAM_CHAT_ID = os.environ.get("TELEGRAM_CHAT_ID")
 
 def notify(msg: str):
-    if not TELEGRAM_TOKEN or not TELEGRAM_CHAT_ID: return
+    if not TELEGRAM_TOKEN or not TELEGRAM_CHAT_ID:
+        return
     url = f"https://telegram.org{TELEGRAM_TOKEN}/sendMessage"
-    requests.post(url, json={"chat_id": TELEGRAM_CHAT_ID, "text": msg, "parse_mode": "Markdown"}, timeout=10)
+    try:
+        requests.post(url, json={"chat_id": TELEGRAM_CHAT_ID, "text": msg, "parse_mode": "Markdown"}, timeout=10)
+    except Exception as e:
+        print(f"⚠️ خطأ إرسال تيليجرام: {e}")
 
 def track_live_positions(settings):
     open_trades = get_open_trades()
@@ -46,6 +52,9 @@ def track_live_positions(settings):
             continue
 
 def run_apex_engine():
+    now_ma = datetime.now(ZoneInfo("Africa/Casablanca"))
+    is_hourly_report = (now_ma.minute < 15)  # يرسل التقرير في الربع الأول من كل ساعة
+
     settings = load_settings()
     track_live_positions(settings)
 
@@ -53,32 +62,50 @@ def run_apex_engine():
         return
 
     today_trades = get_today_trades()
-    if len(today_trades) >= settings["max_daily_trades"]:
+    count = len(today_trades)
+
+    btc_data = get_btc_regime()
+    sentiment = get_market_sentiment()
+
+    # إذا تم بلوغ الحد اليومي للصفقات، نرسل فقط التحديث الساعي إن حان وقته ثم نتوقف
+    if count >= settings["max_daily_trades"]:
+        if is_hourly_report:
+            notify(
+                f"📡 *تحديث السوق الساعي ({now_ma.strftime('%H:%M')})*\n"
+                f"👑 *BTC:* `{btc_data.get('btc_price', 'N/A')}$` ({btc_data.get('btc_trend', '')})\n"
+                f"🛑 *الحالة:* تم استيفاء الحد اليومي للصفقات (`{count}/{settings['max_daily_trades']}`)."
+            )
         return
 
     traded_symbols = [t["symbol"] for t in today_trades]
-    btc_data = get_btc_regime()
-    sentiment = get_market_sentiment()
     past_lessons = get_recent_lessons(5)
 
+    # جلب أعلى 110 عملة من حيث حجم التداول
     tickers = exchange.fetch_tickers()
     swaps = [(s, float(d.get("quoteVolume") or 0)) for s, d in tickers.items() if s.endswith("/USDT:USDT") or s.endswith("/USDT")]
     swaps.sort(key=lambda x: x[1], reverse=True)
-    watchlist = [s for s, _ in swaps[:30] if not s.startswith("BTC/") and s not in traded_symbols]
+    watchlist = [s for s, _ in swaps[:110] if not s.startswith("BTC/") and s not in traded_symbols]
 
     candidates = []
+    top_scanned = ("لا يوجد", 0)  # لتتبع أفضل عملة في المسح للتقرير الساعي
+
     for sym in watchlist:
         try:
             q_data, returns = analyze_asset_quant(sym, btc_data["btc_returns_15m"])
-            if q_data["quant_score"] >= 60 and q_data["adx"] >= 22:
-                candidates.append((q_data["quant_score"], sym, q_data, returns))
+            score = q_data.get("quant_score", 0)
+            if score > top_scanned[1]:
+                top_scanned = (sym, score)
+
+            if score >= 60 and q_data.get("adx", 0) >= 22:
+                candidates.append((score, sym, q_data, returns))
+            time.sleep(0.12)  # حماية من حظر API عند فحص 110 عملة
         except Exception:
             continue
 
     candidates.sort(key=lambda x: x[0], reverse=True)
-    count = len(today_trades)
+    trades_opened_now = 0
 
-    for score, sym, q_data, returns in candidates[:4]:
+    for score, sym, q_data, returns in candidates[:5]:
         if count >= settings["max_daily_trades"]:
             break
         news = fetch_crypto_news(sym)
@@ -93,7 +120,8 @@ def run_apex_engine():
 
         risk_usd = round(settings["balance"] * settings["risk_pct"], 2)
         sl_dist = abs(decision.entry_price - decision.stop_loss)
-        if sl_dist == 0: continue
+        if sl_dist == 0:
+            continue
         pos_size = round(risk_usd / (sl_dist / decision.entry_price), 2)
         margin = round(pos_size / settings["leverage"], 2)
 
@@ -121,7 +149,22 @@ def run_apex_engine():
         )
         notify(msg)
         count += 1
+        trades_opened_now += 1
         time.sleep(1.5)
+
+    # إرسال التقرير الساعي في الربع الأول من كل ساعة (إذا لم تُفتح صفقة للتو)
+    if is_hourly_report and trades_opened_now == 0:
+        sent_val = sentiment.get("value", "N/A") if isinstance(sentiment, dict) else sentiment
+        pulse_msg = (
+            f"📡 *تحديث السوق الساعي — Quantum Apex*\n"
+            f"⏰ *الوقت (المغرب):* `{now_ma.strftime('%H:%M')}`\n"
+            f"👑 *البيتكوين:* `{btc_data.get('btc_price', 'N/A')}$` | `{btc_data.get('btc_trend', '')}`\n"
+            f"🌡️ *مزاج السوق:* `{sent_val}`\n"
+            f"🔍 *نطاق المسح:* `{len(watchlist)}` عملة (15m)\n"
+            f"🏆 *أقوى عملة مرصودة:* `{top_scanned[0]}` (تقييم `{top_scanned[1]}/100`)\n"
+            f"📊 *صفقات اليوم:* `{count}/{settings['max_daily_trades']}` — *النتيجة:* لا توجد فرصة مكتملة الشروط حالياً. ⏳"
+        )
+        notify(pulse_msg)
 
 if __name__ == "__main__":
     run_apex_engine()
