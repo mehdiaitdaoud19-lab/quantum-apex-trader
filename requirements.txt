@@ -1,0 +1,10 @@
+ccxt
+pandas
+numpy
+ta
+requests
+google-genai
+pydantic
+supabase
+streamlit
+plotly
