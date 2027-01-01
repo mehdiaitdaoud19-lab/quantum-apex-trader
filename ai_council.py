@@ -69,20 +69,23 @@ def _call_openrouter(model_id: str, prompt: str, timeout: int = 18) -> dict:
 def brain_2_quant_llama(quant_data: dict, btc_data: dict) -> dict:
     """العقل الثاني: Llama 3.3 70B (عالم الرياضيات والاحتمالات)"""
     prompt = f"""
-    أنت عالم رياضيات كمي (Quant). افحص الأرقام فقط وصوّت: LONG أو SHORT أو WAIT.
+    أنت عالم رياضيات كمي (Quant). افحص الأرقام فقط وصوّت: SHORT أو LONG أو WAIT.
     البيانات: {json.dumps(quant_data)} | البيتكوين: {btc_data['btc_regime_4h']}
-    القواعد: ممنوع LONG إذا كان البيتكوين BEARISH. ممنوع الدخول إذا adx < 22 أو abs(z_score) > 2.0.
-    أجب بـ JSON فقط: {{"vote": "LONG" أو "SHORT" أو "WAIT", "note": "السبب الرياضي في 8 كلمات بالعربية"}}
+    القواعد الصارمة:
+    1. الأولوية القصوى لفرص SHORT عند تحقق الشروط.
+    2. ممنوع LONG نهائياً إذا كان البيتكوين BEARISH أو CHOPPY.
+    3. ممنوع الدخول إذا adx < 22 أو abs(z_score) > 2.0.
+    أجب بـ JSON فقط: {{"vote": "SHORT" أو "LONG" أو "WAIT", "note": "السبب الرياضي في 8 كلمات بالعربية"}}
     """
     return _call_openrouter("meta-llama/llama-3.3-70b-instruct:free", prompt, timeout=15)
 
 def brain_3_reasoning_deepseek(quant_data: dict, btc_data: dict, proposal: TradeDecision) -> dict:
     """العقل الثالث: DeepSeek R1 (المفكر المنطقي العميق)"""
     prompt = f"""
-    أنت مدقق استراتيجي عميق التفكير. راجع خطة الصفقة التالية وابحث عن أي ثغرة منطقية:
+    أنت مدقق استراتيجي عميق التفكير. راجع خطة الصفقة التالية وابحث عن أي ثغرة منطقية (مع العلم أن الاستراتيجية تفضل صفقات SHORT أولاً وتشدد على LONG):
     الخطة: {proposal.decision} | دخول: {proposal.entry_price} | وقف: {proposal.stop_loss} | هدف: {proposal.tp2}
     بيانات العملة: {json.dumps(quant_data)} | البيتكوين: {btc_data['btc_regime_4h']}
-    أجب بـ JSON فقط: {{"vote": "LONG" أو "SHORT" أو "WAIT", "note": "خلاصة التفكير في 8 كلمات بالعربية"}}
+    أجب بـ JSON فقط: {{"vote": "SHORT" أو "LONG" أو "WAIT", "note": "خلاصة التفكير في 8 كلمات بالعربية"}}
     """
     return _call_openrouter("deepseek/deepseek-r1:free", prompt, timeout=20)
 
@@ -91,7 +94,7 @@ def brain_4_news_veto_qwen(symbol: str, proposal_dir: str, news: str, sentiment:
     prompt = f"""
     أنت مدير مخاطر وأخبار عاجلة. نريد فتح صفقة {proposal_dir} على عملة {symbol}.
     الأخبار الحالية: {news} | مؤشر الخوف والطمع: {sentiment['fear_greed_index']}
-    هل يوجد خبر سلبي خطير (اختراق، إلغاء إدراج، دعوى قضائية) يمنع الصفقة؟
+    هل يوجد خبر خطير (اختراق، إلغاء إدراج، دعوى قضائية لـ LONG، أو شراكة ضخمة مفاجئة لـ SHORT) يمنع الصفقة؟
     أجب بـ JSON فقط: {{"veto": true أو false, "vote": "{proposal_dir}" أو "WAIT", "note": "حالة الأخبار في 8 كلمات بالعربية"}}
     """
     return _call_openrouter("qwen/qwen-2.5-72b-instruct:free", prompt, timeout=15)
@@ -99,14 +102,12 @@ def brain_4_news_veto_qwen(symbol: str, proposal_dir: str, news: str, sentiment:
 def brain_5_ml_random_forest(quant_data: dict, proposal_dir: str) -> dict:
     """العقل الخامس: خوارزمية تعلم آلي إحصائية (Random Forest) لتقييم جودة الإشارة"""
     try:
-        # محاكاة تدريب سريع على مصفوفة أنماط السوق الكمية (ADX, RSI, Z-Score, RVOL, Funding)
         X_train = np.array([
             [30, 35, -0.8, 1.8, -0.01], [28, 65, 0.9, 1.6, 0.01],
             [15, 50, 0.1, 0.7, 0.00],  [35, 25, -2.3, 2.1, -0.06],
             [32, 78, 2.4, 2.0, 0.07],   [26, 42, -0.5, 1.4, 0.00],
             [27, 58, 0.6, 1.5, 0.01],   [18, 45, -1.5, 0.8, -0.02]
         ])
-        # 1 = إعداد مثالي، 0 = فخ سعري أو سوق عرضي
         y_train = np.array([1, 1, 0, 0, 0, 1, 1, 0])
 
         clf = RandomForestClassifier(n_estimators=50, random_state=42)
@@ -136,8 +137,9 @@ def consult_ai_council(quant_data: dict, btc_data: dict, sentiment: dict, news: 
     4. دروس سابقة: {past_lessons}
 
     القواعد الصارمة:
+    - استراتيجية المحفظة تعطي الأولوية القصوى لصفقات SHORT أولاً، ثم LONG في المرتبة الثانية.
     - يجب أن يتوافق اتجاه الصفقة مع trend_4h للعملة ومع vwap_position.
-    - ممنوع LONG إذا كان btc_regime_4h هو BEARISH.
+    - ممنوع LONG إلا إذا كان btc_regime_4h هو BULLISH صراحةً و quant_score >= 75.
     - إذا كان adx < 22 أو quant_score < 60 اختر WAIT فوراً.
     - اجعل stop_loss مبنياً على 1.5 * atr، و TP1 بنسبة 1:1.3، و TP2 بنسبة 1:2.2.
     """
@@ -192,7 +194,6 @@ def consult_ai_council(quant_data: dict, btc_data: dict, sentiment: dict, news: 
                 council_notes.append(f"{label}: {v} ({res.get('note', '')})")
 
         agree_count = votes.count(plan.decision)
-        # اشتراط أغلبية 4 من 5 (أو 3 من 4) لاعتماد الصفقة
         required = 4 if active_brains == 5 else (3 if active_brains >= 3 else 1)
 
         if agree_count < required:
