@@ -1,185 +1,124 @@
-import os
-import time
+import ccxt
+import pandas as pd
+import numpy as np
+import ta
 import requests
-from datetime import datetime
-from zoneinfo import ZoneInfo
-from db_manager import load_settings, get_today_trades, get_open_trades, get_recent_lessons, insert_trade, update_trade
-from quant_engine import exchange, get_market_sentiment, get_btc_regime, analyze_asset_quant, monte_carlo_probability
-from ai_council import fetch_crypto_news, consult_ai_council
 
-TELEGRAM_TOKEN = os.environ.get("TELEGRAM_TOKEN")
-TELEGRAM_CHAT_ID = os.environ.get("TELEGRAM_CHAT_ID")
+def get_exchange():
+    for ex_id, opts in [("bybit", {"defaultType": "linear"}), ("okx", {"defaultType": "swap"})]:
+        try:
+            ex = getattr(ccxt, ex_id)({"options": opts, "enableRateLimit": True})
+            ex.fetch_ticker("BTC/USDT")
+            return ex
+        except Exception:
+            continue
+    return ccxt.binance({"options": {"defaultType": "future"}})
 
-def notify(msg: str):
-    if not TELEGRAM_TOKEN or not TELEGRAM_CHAT_ID:
-        return
-    url = f"https://api.telegram.org/bot{TELEGRAM_TOKEN}/sendMessage"
+exchange = get_exchange()
+
+def get_market_sentiment():
     try:
-        requests.post(url, json={"chat_id": TELEGRAM_CHAT_ID, "text": msg, "parse_mode": "Markdown"}, timeout=10)
-    except Exception as e:
-        print(f"⚠️ خطأ إرسال تيليجرام: {e}")
+        r = requests.get("https://alternative.me", timeout=5).json()
+        data = r["data"][0]
+        return {"fear_greed_index": int(data["value"]), "sentiment_label": data["value_classification"]}
+    except Exception:
+        return {"fear_greed_index": 50, "sentiment_label": "Neutral"}
 
-def track_live_positions(settings):
-    open_trades = get_open_trades()
-    for t in open_trades:
-        sym = t["symbol"]
-        try:
-            curr = float(exchange.fetch_ticker(sym)["last"])
-            direction = t["direction"]
-            entry, sl, tp1, tp2 = t["entry_price"], t["stop_loss"], t["tp1"], t["tp2"]
-            risk_usd = round(settings["balance"] * settings["risk_pct"], 2)
+def get_btc_regime():
+    bars_4h = exchange.fetch_ohlcv("BTC/USDT", timeframe="4h", limit=210)
+    df_4h = pd.DataFrame(bars_4h, columns=["ts", "open", "high", "low", "close", "volume"])
+    ema200 = ta.trend.EMAIndicator(df_4h["close"], window=200).ema_indicator().iloc[-1]
+    ema50 = ta.trend.EMAIndicator(df_4h["close"], window=50).ema_indicator().iloc[-1]
+    price = float(df_4h["close"].iloc[-1])
 
-            if (direction == "LONG" and curr <= sl) or (direction == "SHORT" and curr >= sl):
-                if t["tp1_hit"]:
-                    update_trade(t["id"], {"status": "BREAKEVEN", "pnl_usd": 0.0})
-                    notify(f"🛡️ *تأمين صفقة `{sym}`:* إغلاق على نقطة الدخول (0.00$).")
-                else:
-                    update_trade(t["id"], {"status": "LOSS", "pnl_usd": -risk_usd})
-                    notify(f"🛑 *ضرب وقف الخسارة:* `{sym}` ({direction}) عند `{curr}$` | `-{risk_usd}$`")
-                continue
+    bars_15m = exchange.fetch_ohlcv("BTC/USDT", timeframe="15m", limit=80)
+    df_15m = pd.DataFrame(bars_15m, columns=["ts", "open", "high", "low", "close", "volume"])
 
-            if (direction == "LONG" and curr >= tp2) or (direction == "SHORT" and curr <= tp2):
-                rr = abs(tp2 - entry) / abs(entry - sl)
-                profit = round(risk_usd * rr, 2)
-                update_trade(t["id"], {"status": "WIN", "pnl_usd": profit})
-                notify(f"🏆 *ضرب الهدف النهائي TP2:* `{sym}` ({direction}) عند `{curr}$` | `+{profit}$` 🎉")
-                continue
+    regime = "BULLISH" if (price > ema200 and ema50 > ema200) else ("BEARISH" if price < ema200 else "CHOPPY")
+    return {
+        "btc_price": round(price, 1),
+        "btc_regime_4h": regime,
+        "btc_returns_15m": df_15m["close"].pct_change().dropna()
+    }
 
-            if not t["tp1_hit"] and ((direction == "LONG" and curr >= tp1) or (direction == "SHORT" and curr <= tp1)):
-                update_trade(t["id"], {"tp1_hit": True, "stop_loss": entry})
-                notify(f"🥇 *حقق `{sym}` الهدف الأول TP1 ({curr}$)!*\n🛡️ انقل وقف الخسارة الآن لنقطة الدخول `{entry}$`.")
-        except Exception:
-            continue
+def detect_smart_money_features(df: pd.DataFrame):
+    typical_price = (df["high"] + df["low"] + df["close"]) / 3
+    vwap = (typical_price * df["volume"]).tail(30).sum() / df["volume"].tail(30).sum()
+    curr_price = float(df["close"].iloc[-1])
+    vwap_pos = "فوق VWAP (قوة شرائية)" if curr_price > vwap else "تحت VWAP (ضغط بيعي)"
 
-def run_apex_engine():
-    now_ma = datetime.now(ZoneInfo("Africa/Casablanca"))
-    is_hourly_report = (now_ma.minute < 15)  # يرسل التقرير في الربع الأول من كل ساعة
+    fvg = "لا توجد فجوة قريبة"
+    for i in range(len(df) - 4, len(df) - 1):
+        if df["low"].iloc[i+1] > df["high"].iloc[i-1]:
+            fvg = f"فجوة شرائية Bullish FVG عند {round(float(df['high'].iloc[i-1]), 5)}"
+        elif df["high"].iloc[i+1] < df["low"].iloc[i-1]:
+            fvg = f"فجوة بيعية Bearish FVG عند {round(float(df['low'].iloc[i-1]), 5)}"
 
-    settings = load_settings()
-    track_live_positions(settings)
+    return round(float(vwap), 6), vwap_pos, fvg
 
-    if not settings.get("is_active", True):
-        return
+def analyze_asset_quant(symbol: str, btc_returns: pd.Series):
+    bars_4h = exchange.fetch_ohlcv(symbol, timeframe="4h", limit=210)
+    df_4h = pd.DataFrame(bars_4h, columns=["ts", "open", "high", "low", "close", "volume"])
+    ema200_4h = ta.trend.EMAIndicator(df_4h["close"], window=200).ema_indicator().iloc[-1]
+    trend_4h = "BULLISH" if df_4h["close"].iloc[-1] > ema200_4h else "BEARISH"
 
-    today_trades = get_today_trades()
-    count = len(today_trades)
+    bars_15m = exchange.fetch_ohlcv(symbol, timeframe="15m", limit=80)
+    df = pd.DataFrame(bars_15m, columns=["ts", "open", "high", "low", "close", "volume"])
 
-    btc_data = get_btc_regime()
-    sentiment = get_market_sentiment()
-    btc_regime = btc_data.get("btc_regime_4h", "CHOPPY")
-    sent_str = f"{sentiment.get('fear_greed_index', 50)} ({sentiment.get('sentiment_label', 'Neutral')})"
+    df["rsi"] = ta.momentum.RSIIndicator(df["close"], window=14).rsi()
+    df["adx"] = ta.trend.ADXIndicator(df["high"], df["low"], df["close"], window=14).adx()
+    df["atr"] = ta.volatility.AverageTrueRange(df["high"], df["low"], df["close"], window=14).average_true_range()
+    df["ema20"] = ta.trend.EMAIndicator(df["close"], window=20).ema_indicator()
 
-    if count >= settings["max_daily_trades"]:
-        if is_hourly_report:
-            notify(
-                f"📡 *تحديث السوق الساعي ({now_ma.strftime('%H:%M')})*\n"
-                f"👑 *BTC:* `{btc_data.get('btc_price', 'N/A')}$` (`{btc_regime}`)\n"
-                f"🛑 *الحالة:* تم استيفاء الحد اليومي للصفقات (`{count}/{settings['max_daily_trades']}`)."
-            )
-        return
+    vwap_val, vwap_status, fvg_status = detect_smart_money_features(df)
 
-    traded_symbols = [t["symbol"] for t in today_trades]
-    past_lessons = get_recent_lessons(5)
+    mean20, std20 = df["close"].tail(20).mean(), df["close"].tail(20).std()
+    z_score = round(float((df["close"].iloc[-1] - mean20) / std20), 2) if std20 > 0 else 0.0
+    rvol = round(float(df["volume"].iloc[-1] / df["volume"].tail(20).mean()), 2)
 
-    # جلب أعلى 110 عملة من حيث حجم التداول
-    tickers = exchange.fetch_tickers()
-    swaps = [(s, float(d.get("quoteVolume") or 0)) for s, d in tickers.items() if s.endswith("/USDT:USDT") or s.endswith("/USDT")]
-    swaps.sort(key=lambda x: x[1], reverse=True)
-    watchlist = [s for s, _ in swaps[:110] if not s.startswith("BTC/") and s not in traded_symbols]
+    try:
+        funding = round(float(exchange.fetch_funding_rate(symbol).get("fundingRate", 0)) * 100, 4)
+    except Exception:
+        funding = 0.0
 
-    short_candidates = []
-    long_candidates = []
-    top_short = ("لا يوجد", 0)
-    top_long = ("لا يوجد", 0)
+    adx_val = float(df["adx"].iloc[-1])
+    quant_score = 0
+    if adx_val >= 25: quant_score += 35
+    elif adx_val >= 22: quant_score += 20
+    if rvol >= 1.3: quant_score += 25
+    if abs(z_score) < 1.8: quant_score += 20
+    if abs(funding) < 0.04: quant_score += 20
 
-    for sym in watchlist:
-        try:
-            q_data, returns = analyze_asset_quant(sym, btc_data["btc_returns_15m"])
-            score = q_data.get("quant_score", 0)
-            trend = q_data.get("trend_4h", "BEARISH")
+    last = df.iloc[-1]
+    return {
+        "symbol": symbol,
+        "trend_4h": trend_4h,
+        "price": round(float(last["close"]), 6),
+        "ema20_15m": round(float(last["ema20"]), 6),
+        "vwap": vwap_val,
+        "vwap_position": vwap_status,
+        "smart_money_fvg": fvg_status,
+        "rsi": round(float(last["rsi"]), 1),
+        "adx": round(adx_val, 1),
+        "atr": round(float(last["atr"]), 6),
+        "z_score": z_score,
+        "relative_volume": rvol,
+        "funding_rate_pct": funding,
+        "quant_score": quant_score
+    }, df["close"].pct_change().dropna()
 
-            if trend == "BEARISH" and score > top_short[1]:
-                top_short = (sym, score)
-            elif trend == "BULLISH" and score > top_long[1]:
-                top_long = (sym, score)
-
-            if score >= 60 and q_data.get("adx", 0) >= 22:
-                if trend == "BEARISH":
-                    short_candidates.append((score, sym, q_data, returns))
-                else:
-                    long_candidates.append((score, sym, q_data, returns))
-
-            time.sleep(0.12)
-        except Exception:
-            continue
-
-    # ترتيب الشورت تنازلياً حسب التقييم، ثم اللونغ تنازلياً حسب التقييم
-    short_candidates.sort(key=lambda x: x[0], reverse=True)
-    long_candidates.sort(key=lambda x: x[0], reverse=True)
-
-    # الأولوية دائماً: أفضل 4 مرشحي SHORT أولاً، يليهم أفضل 3 مرشحي LONG
-    prioritized_candidates = short_candidates[:4] + long_candidates[:3]
-    trades_opened_now = 0
-
-    for score, sym, q_data, returns in prioritized_candidates:
-        if count >= settings["max_daily_trades"]:
-            break
-        news = fetch_crypto_news(sym)
-        decision = consult_ai_council(q_data, btc_data, sentiment, news, past_lessons)
-
-        if decision.decision == "WAIT" or decision.confidence_score < settings["min_confidence"]:
-            continue
-
-        mc_prob = monte_carlo_probability(returns, decision.entry_price, decision.stop_loss, decision.tp1, decision.decision)
-        if mc_prob < 58.0:
-            continue
-
-        risk_usd = round(settings["balance"] * settings["risk_pct"], 2)
-        sl_dist = abs(decision.entry_price - decision.stop_loss)
-        if sl_dist == 0:
-            continue
-        pos_size = round(risk_usd / (sl_dist / decision.entry_price), 2)
-        margin = round(pos_size / settings["leverage"], 2)
-
-        if pos_size < 5.0 or margin > settings["balance"]:
-            continue
-
-        insert_trade({
-            "symbol": sym, "direction": decision.decision,
-            "entry_price": decision.entry_price, "stop_loss": decision.stop_loss,
-            "tp1": decision.tp1, "tp2": decision.tp2,
-            "confidence": decision.confidence_score, "quant_score": score,
-            "ai_reasoning": decision.technical_summary
-        })
-
-        msg = (
-            f"⚛️ *Quantum Apex V1 — إشارة مؤسسية* ⚛️\n"
-            f"🪙 *العملة:* `{sym}` | *الاتجاه:* *{decision.decision}*\n"
-            f"🧠 *ثقة المجلس:* `{decision.confidence_score}%` | *التقييم الكمي:* `{score}/100` | *مونت كارلو:* `{mc_prob}%`\n"
-            f"📊 *VWAP:* {q_data['vwap_position']} | *FVG:* {q_data['smart_money_fvg']}\n"
-            f"💡 *التحليل:* {decision.technical_summary}\n"
-            f"⚠️ *المخاطر:* {decision.risk_warning}\n\n"
-            f"🎯 *الدخول:* `{decision.entry_price}` | 🛑 *الوقف:* `{decision.stop_loss}`\n"
-            f"🥇 *هدف 1:* `{decision.tp1}` | 🏆 *هدف 2:* `{decision.tp2}`\n"
-            f"🛡️ *الحجم:* `{pos_size} USDT` | *الهامش ({settings['leverage']}x):* `{margin}$` | *المخاطرة:* `{risk_usd}$`"
-        )
-        notify(msg)
-        count += 1
-        trades_opened_now += 1
-        time.sleep(1.5)
-
-    if is_hourly_report and trades_opened_now == 0:
-        pulse_msg = (
-            f"📡 *تحديث السوق الساعي — Quantum Apex*\n"
-            f"⏰ *الوقت (المغرب):* `{now_ma.strftime('%H:%M')}`\n"
-            f"👑 *البيتكوين:* `{btc_data.get('btc_price', 'N/A')}$` | `{btc_regime}`\n"
-            f"🌡️ *مزاج السوق:* `{sent_str}`\n"
-            f"🎯 *الأولوية:* `SHORT` أولاً ثم `LONG` (مسح `{len(watchlist)}` عملة)\n"
-            f"🔻 *أقوى SHORT:* `{top_short[0]}` (`{top_short[1]}/100`)\n"
-            f"🟢 *أقوى LONG:* `{top_long[0]}` (`{top_long[1]}/100`)\n"
-            f"📊 *صفقات اليوم:* `{count}/{settings['max_daily_trades']}` — لا توجد فرصة مكتملة الشروط حالياً. ⏳"
-        )
-        notify(pulse_msg)
-
-if __name__ == "__main__":
-    run_apex_engine()
+def monte_carlo_probability(returns: pd.Series, entry: float, sl: float, tp1: float, direction: str):
+    if len(returns) < 25: return 50.0
+    mu, sigma = returns.mean(), returns.std()
+    if sigma == 0: return 50.0
+    wins = 0
+    for _ in range(1000):
+        path = entry * np.cumprod(1 + np.random.normal(mu, sigma, 24))
+        for p in path:
+            if direction == "LONG":
+                if p <= sl: break
+                if p >= tp1: wins += 1; break
+            else:
+                if p >= sl: break
+                if p <= tp1: wins += 1; break
+    return round((wins / 1000) * 100, 1)
