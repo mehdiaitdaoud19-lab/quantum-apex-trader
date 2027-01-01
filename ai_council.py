@@ -31,7 +31,7 @@ def fetch_crypto_news(symbol: str):
     coin = symbol.split("/")[0]
     try:
         q = urllib.parse.quote(f"{coin} crypto news")
-        url = f"https://google.com{q}&hl=en-US&gl=US&ceid=US:en"
+        url = f"https://news.google.com{q}&hl=en-US&gl=US&ceid=US:en"
         r = requests.get(url, timeout=8)
         root = ET.fromstring(r.content)
         titles = [item.text for item in root.findall(".//item/title")[:4] if item.text]
@@ -44,7 +44,7 @@ def _call_openrouter(model_id: str, prompt: str, timeout: int = 18) -> dict:
         return {"vote": "SKIP", "note": "غير مفعّل"}
     try:
         r = requests.post(
-            "https://openrouter.ai",
+            "https://openrouter.ai/api/v1/chat/completions",
             headers={
                 "Authorization": f"Bearer {OPENROUTER_API_KEY}",
                 "Content-Type": "application/json",
