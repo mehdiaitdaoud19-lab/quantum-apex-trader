@@ -18,7 +18,8 @@ exchange = get_exchange()
 
 def get_market_sentiment():
     try:
-        r = requests.get("https://alternative.me", timeout=5).json()
+        url = "https://" + "api.alternative.me" + "/fng/"
+        r = requests.get(url, timeout=5).json()
         data = r["data"][0]
         return {"fear_greed_index": int(data["value"]), "sentiment_label": data["value_classification"]}
     except Exception:
@@ -81,24 +82,34 @@ def analyze_asset_quant(symbol: str, btc_returns: pd.Series):
     except Exception:
         funding = 0.0
 
-    adx_val = float(df["adx"].iloc[-1])
-    quant_score = 0
-    if adx_val >= 25: quant_score += 35
-    elif adx_val >= 22: quant_score += 20
-    if rvol >= 1.3: quant_score += 25
-    if abs(z_score) < 1.8: quant_score += 20
-    if abs(funding) < 0.04: quant_score += 20
-
     last = df.iloc[-1]
+    curr_price = float(last["close"])
+    ema20_val = float(last["ema20"])
+    adx_val = float(last["adx"])
+    rsi_val = float(last["rsi"])
+
+    # التحقق الصارم من توافق الاتجاه مع VWAP و EMA20 (منع التناقض)
+    aligned_bearish = (trend_4h == "BEARISH" and curr_price < vwap_val and curr_price < ema20_val and 32 <= rsi_val <= 55)
+    aligned_bullish = (trend_4h == "BULLISH" and curr_price > vwap_val and curr_price > ema20_val and 45 <= rsi_val <= 68)
+
+    quant_score = 0
+    if aligned_bearish or aligned_bullish:
+        if adx_val >= 25: quant_score += 30
+        elif adx_val >= 22: quant_score += 15
+        if rvol >= 1.4: quant_score += 25
+        if abs(z_score) < 1.6: quant_score += 20
+        if abs(funding) < 0.03: quant_score += 15
+        if "FVG" in fvg_status: quant_score += 10
+
     return {
         "symbol": symbol,
         "trend_4h": trend_4h,
-        "price": round(float(last["close"]), 6),
-        "ema20_15m": round(float(last["ema20"]), 6),
+        "price": round(curr_price, 6),
+        "ema20_15m": round(ema20_val, 6),
         "vwap": vwap_val,
         "vwap_position": vwap_status,
         "smart_money_fvg": fvg_status,
-        "rsi": round(float(last["rsi"]), 1),
+        "rsi": round(rsi_val, 1),
         "adx": round(adx_val, 1),
         "atr": round(float(last["atr"]), 6),
         "z_score": z_score,
