@@ -103,7 +103,7 @@ def run_apex_engine():
             elif trend == "BULLISH" and score > top_long[1]:
                 top_long = (sym, score)
 
-            if score >= 60 and q_data.get("adx", 0) >= 22:
+            if score >= 70 and q_data.get("adx", 0) >= 22:
                 if trend == "BEARISH":
                     short_candidates.append((score, sym, q_data, returns))
                 else:
@@ -131,7 +131,7 @@ def run_apex_engine():
             continue
 
         mc_prob = monte_carlo_probability(returns, decision.entry_price, decision.stop_loss, decision.tp1, decision.decision)
-        if mc_prob < 58.0:
+        if mc_prob < 68.0:
             continue
 
         risk_usd = round(settings["balance"] * settings["risk_pct"], 2)
