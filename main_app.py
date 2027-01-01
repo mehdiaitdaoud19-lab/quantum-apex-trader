@@ -27,7 +27,7 @@ with st.sidebar:
         active = st.toggle("تفعيل الوكيل الآلي", value=settings["is_active"])
         bal = st.number_input("رأس المال ($)", value=float(settings["balance"]), step=1.0)
         risk = st.slider("نسبة المخاطرة (%)", 0.5, 3.0, float(settings["risk_pct"]) * 100, 0.25) / 100
-        max_t = st.number_input("أقصى صفقات يومياً", 1, 5, int(settings["max_daily_trades"]))
+        max_t = st.number_input("أقصى صفقات يومياً", 1, 20, int(settings["max_daily_trades"]))
         lev = st.selectbox("الرافعة المالية", [5, 10, 15, 20], index=1)
         conf = st.slider("الحد الأدنى لثقة AI (%)", 70, 95, int(settings["min_confidence"]), 5)
 
