@@ -66,13 +66,14 @@ def run_apex_engine():
 
     btc_data = get_btc_regime()
     sentiment = get_market_sentiment()
+    btc_regime = btc_data.get("btc_regime_4h", "CHOPPY")
+    sent_str = f"{sentiment.get('fear_greed_index', 50)} ({sentiment.get('sentiment_label', 'Neutral')})"
 
-    # إذا تم بلوغ الحد اليومي للصفقات، نرسل فقط التحديث الساعي إن حان وقته ثم نتوقف
     if count >= settings["max_daily_trades"]:
         if is_hourly_report:
             notify(
                 f"📡 *تحديث السوق الساعي ({now_ma.strftime('%H:%M')})*\n"
-                f"👑 *BTC:* `{btc_data.get('btc_price', 'N/A')}$` ({btc_data.get('btc_trend', '')})\n"
+                f"👑 *BTC:* `{btc_data.get('btc_price', 'N/A')}$` (`{btc_regime}`)\n"
                 f"🛑 *الحالة:* تم استيفاء الحد اليومي للصفقات (`{count}/{settings['max_daily_trades']}`)."
             )
         return
@@ -86,26 +87,41 @@ def run_apex_engine():
     swaps.sort(key=lambda x: x[1], reverse=True)
     watchlist = [s for s, _ in swaps[:110] if not s.startswith("BTC/") and s not in traded_symbols]
 
-    candidates = []
-    top_scanned = ("لا يوجد", 0)  # لتتبع أفضل عملة في المسح للتقرير الساعي
+    short_candidates = []
+    long_candidates = []
+    top_short = ("لا يوجد", 0)
+    top_long = ("لا يوجد", 0)
 
     for sym in watchlist:
         try:
             q_data, returns = analyze_asset_quant(sym, btc_data["btc_returns_15m"])
             score = q_data.get("quant_score", 0)
-            if score > top_scanned[1]:
-                top_scanned = (sym, score)
+            trend = q_data.get("trend_4h", "BEARISH")
+
+            if trend == "BEARISH" and score > top_short[1]:
+                top_short = (sym, score)
+            elif trend == "BULLISH" and score > top_long[1]:
+                top_long = (sym, score)
 
             if score >= 60 and q_data.get("adx", 0) >= 22:
-                candidates.append((score, sym, q_data, returns))
-            time.sleep(0.12)  # حماية من حظر API عند فحص 110 عملة
+                if trend == "BEARISH":
+                    short_candidates.append((score, sym, q_data, returns))
+                else:
+                    long_candidates.append((score, sym, q_data, returns))
+
+            time.sleep(0.12)
         except Exception:
             continue
 
-    candidates.sort(key=lambda x: x[0], reverse=True)
+    # ترتيب الشورت تنازلياً حسب التقييم، ثم اللونغ تنازلياً حسب التقييم
+    short_candidates.sort(key=lambda x: x[0], reverse=True)
+    long_candidates.sort(key=lambda x: x[0], reverse=True)
+
+    # الأولوية دائماً: أفضل 4 مرشحي SHORT أولاً، يليهم أفضل 3 مرشحي LONG
+    prioritized_candidates = short_candidates[:4] + long_candidates[:3]
     trades_opened_now = 0
 
-    for score, sym, q_data, returns in candidates[:5]:
+    for score, sym, q_data, returns in prioritized_candidates:
         if count >= settings["max_daily_trades"]:
             break
         news = fetch_crypto_news(sym)
@@ -152,17 +168,16 @@ def run_apex_engine():
         trades_opened_now += 1
         time.sleep(1.5)
 
-    # إرسال التقرير الساعي في الربع الأول من كل ساعة (إذا لم تُفتح صفقة للتو)
     if is_hourly_report and trades_opened_now == 0:
-        sent_val = sentiment.get("value", "N/A") if isinstance(sentiment, dict) else sentiment
         pulse_msg = (
             f"📡 *تحديث السوق الساعي — Quantum Apex*\n"
             f"⏰ *الوقت (المغرب):* `{now_ma.strftime('%H:%M')}`\n"
-            f"👑 *البيتكوين:* `{btc_data.get('btc_price', 'N/A')}$` | `{btc_data.get('btc_trend', '')}`\n"
-            f"🌡️ *مزاج السوق:* `{sent_val}`\n"
-            f"🔍 *نطاق المسح:* `{len(watchlist)}` عملة (15m)\n"
-            f"🏆 *أقوى عملة مرصودة:* `{top_scanned[0]}` (تقييم `{top_scanned[1]}/100`)\n"
-            f"📊 *صفقات اليوم:* `{count}/{settings['max_daily_trades']}` — *النتيجة:* لا توجد فرصة مكتملة الشروط حالياً. ⏳"
+            f"👑 *البيتكوين:* `{btc_data.get('btc_price', 'N/A')}$` | `{btc_regime}`\n"
+            f"🌡️ *مزاج السوق:* `{sent_str}`\n"
+            f"🎯 *الأولوية:* `SHORT` أولاً ثم `LONG` (مسح `{len(watchlist)}` عملة)\n"
+            f"🔻 *أقوى SHORT:* `{top_short[0]}` (`{top_short[1]}/100`)\n"
+            f"🟢 *أقوى LONG:* `{top_long[0]}` (`{top_long[1]}/100`)\n"
+            f"📊 *صفقات اليوم:* `{count}/{settings['max_daily_trades']}` — لا توجد فرصة مكتملة الشروط حالياً. ⏳"
         )
         notify(pulse_msg)
 
