@@ -53,7 +53,7 @@ def track_live_positions(settings):
 
 def run_apex_engine():
     now_ma = datetime.now(ZoneInfo("Africa/Casablanca"))
-    is_hourly_report = (now_ma.minute < 15)  # يرسل التقرير في الربع الأول من كل ساعة
+    is_hourly_report = (now_ma.minute < 30) or (os.environ.get("GITHUB_EVENT_NAME") == "workflow_dispatch")# يرسل التقرير في الربع الأول من كل ساع
 
     settings = load_settings()
     track_live_positions(settings)
