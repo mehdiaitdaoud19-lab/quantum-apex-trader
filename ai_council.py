@@ -140,8 +140,8 @@ def consult_ai_council(quant_data: dict, btc_data: dict, sentiment: dict, news: 
     - استراتيجية المحفظة تعطي الأولوية القصوى لصفقات SHORT أولاً، ثم LONG في المرتبة الثانية.
     - يجب أن يتوافق اتجاه الصفقة مع trend_4h للعملة ومع vwap_position.
     - ممنوع LONG إلا إذا كان btc_regime_4h هو BULLISH صراحةً و quant_score >= 75.
-    - إذا كان adx < 22 أو quant_score < 60 اختر WAIT فوراً.
-    - اجعل stop_loss مبنياً على 1.5 * atr، و TP1 بنسبة 1:1.3، و TP2 بنسبة 1:2.2.
+    - إذا كان adx < 22 أو quant_score < 70 اختر WAIT فوراً.
+    - اجعل stop_loss مبنياً على 2.2 * atr، و TP1 بنسبة 1:1.3، و TP2 بنسبة 1:2.2.
     """
 
     try:
